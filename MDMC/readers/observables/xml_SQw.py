@@ -29,7 +29,7 @@ from MDMC.readers.observables.obs_reader import SQwReader
 logger = logging.getLogger(__name__)
 
 
-class XML_SQw_custom(SQwReader):
+class XML_SQw(SQwReader):
     """
     An XML reader for SQw data
     """
