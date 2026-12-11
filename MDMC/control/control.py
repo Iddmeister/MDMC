@@ -749,6 +749,7 @@ class Control:
         verbose_manager = VerboseManager.instance()
         verbose_manager.start(4, verbose=self.verbose)
 
+
         if self.reset_config and not self.minimizer.state_changed:
             self.simulation.engine.save_config()
 
@@ -799,6 +800,10 @@ class Control:
         or the file name must be different for each trajectory,
         as if not the file will be continually overwritten.
         """
+
+        self.file_dump_prefix = "run_" + str(len(self.minimizer._history)) + "_iter_" + str(self.minimizer.current_iteration)
+
+
         return H5MD_build.write_H5MD(
             trj,
             filename=f"{self.file_dump_prefix}_{optional_suffix}"
@@ -819,6 +824,9 @@ class Control:
         data_format: ObsFormat | str
             File format for writing the observables.
         """
+
+        self.file_dump_prefix = "run_" + str(len(self.minimizer._history)) + "_iter_" + str(self.minimizer.current_iteration)
+
         if ObsFormat.MDA in data_format:
             for obs_index, obs_pair in enumerate(self.observable_pairs):
                 if DumpExtent.RAW_MD in dump_extent:
