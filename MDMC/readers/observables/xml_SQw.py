@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-"""XML reader for SQw data"""
+"""Custom XML reader for SQw data"""
 
 import logging
 import xml.etree.ElementTree as ET
@@ -29,10 +29,17 @@ from MDMC.readers.observables.obs_reader import SQwReader
 logger = logging.getLogger(__name__)
 
 
-class XML_SQw(SQwReader):
+class XML_SQw_custom(SQwReader):
     """
     An XML reader for SQw data
     """
+
+    def __init__(self, file_name: str, index_by_w=True):
+        super().__init__(file_name)
+
+        # Whether the data being read is indexed by Q or w
+        self.index_by_w = index_by_w
+
 
     def parse(self, **settings: Any) -> None:
         """
@@ -43,6 +50,7 @@ class XML_SQw(SQwReader):
         E is the energy transfer (in ``meV``)
         Q is wavevector transfer (in ``Ang^-1``)
         """
+
 
         _tree = ET.parse(self.file)
         _root = _tree.getroot()
@@ -84,16 +92,18 @@ class XML_SQw(SQwReader):
         self.Q *= Q_unit.conversion_factor / self.Q.unit.conversion_factor
 
         self.w = np.sort(np.array(list(w)))
-        self.w *= w_unit.conversion_factor / self.w.unit.conversion_factor
+        #Unsure of how to handle unit conversions yet
+        # self.w *= w_unit.conversion_factor / self.w.unit.conversion_factor
 
-        # the way the Wells Ar data is structured and read in,
-        # we need to reshape the self.SQw list with w points
-        # in the outer index and Q points in the inner index.
-        # we then need to transpose the result to make it consistent
-        # with our approach of calculating SQw from MD. The resulting arrays must satisfy:
-        # np.shape(SQw) == (np.size(Q), np.size(E))
-        self.SQw = np.transpose(np.reshape(np.array(self.SQw), [n_w, n_Q]))
-        self.SQw_err = np.transpose(np.reshape(np.array(self.SQw_err), [n_w, n_Q]))
+
+        self.SQw = np.reshape(np.array(self.SQw), [n_Q, n_w])
+
+        self.SQw_err = np.reshape(np.array(self.SQw_err), [n_Q, n_w])
+        #Transpose array if indexing by omega
+        if self.index_by_w:
+            self.SQw = np.transpose(self.SQw)
+            self.SQw_err = np.transpose(self.SQw_err)
+
 
         # if an entire row or column of q or omega are nan then we can
         # remove these
@@ -104,9 +114,12 @@ class XML_SQw(SQwReader):
         self.SQw = self.SQw[:, col_mask]
         self.SQw_err = self.SQw_err[:, col_mask]
 
+
         self.Q = self.Q[row_mask]
         self.w = self.w[col_mask]
-        self.E = self.w * 1e15 * h_bar
+
+        #Unsure of how to handle unit conversions yet
+        self.E = self.w# * 1e15 * h_bar
 
         # Change any zero error points to
         # inf so that error calculations can still be performed on them.
