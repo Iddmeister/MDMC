@@ -390,6 +390,7 @@ class OpenMMEngine(MDEngine):
             Some settings which are used to set up the openmm
             simulation object.
         """
+
         self.temperature = float(settings.get("temperature"))
         self.openmm_ensembles = settings.get("openmm_ensembles", self.openmm_ensembles)
         if len(self.openmm_ensembles) < 2:
@@ -598,7 +599,14 @@ class OpenMMEngine(MDEngine):
                 self.openmm_simulation.context.setVelocitiesToTemperature(
                     self.temperature * unit.kelvin,
                 )
-                for i, settings in enumerate(self.openmm_ensembles[:-1]):
+                for i, settings in enumerate(self.openmm_ensembles[:-1]):         
+
+
+                    for rep in self.openmm_simulation.reporters:
+                        if isinstance(rep, EquilibrationPropertyReporter):
+                            rep.current_stage = i
+
+
                     self.openmm_simulation.context.getIntegrator().setCurrentIntegrator(i)
 
                     if "barostat" in settings:
@@ -608,9 +616,15 @@ class OpenMMEngine(MDEngine):
 
                     n_steps = settings.get("n_steps", n_steps)
                     if isinstance(n_steps, int):
+
                         self.openmm_simulation.step(n_steps)
+
+                        
                     elif isinstance(n_steps, tuple) and len(n_steps) == 5:
-                        self.autoequilibrate(*n_steps)
+                       
+                       self.autoequilibrate(*n_steps)
+
+
                     else:
                         raise ValueError(f"n_steps setting {n_steps} is not valid")
 
@@ -652,7 +666,7 @@ class OpenMMEngine(MDEngine):
                 raise MDEngineError(f"OpenMM exception during production run: {e}") from e
             finally:
                 self.remove_barostat()
-                self.openmm_simulation.reporters.clear()
+                self.openmm_simulation.reporters.remove(reporter)
 
     def autoequilibrate(
         self,
@@ -707,6 +721,7 @@ class OpenMMEngine(MDEngine):
 
         reporter = PropertyReporter()
         self.openmm_simulation.reporters.append(reporter)
+
         self.openmm_simulation.step(window_size)
         converged = True
         for _ in range(eq_steps, max_steps + 1, eq_steps):
@@ -715,6 +730,7 @@ class OpenMMEngine(MDEngine):
             k_e = reporter.kinetic_energies
             p_e = reporter.potential_energies
             tot_e = reporter.total_energies
+
             if ensemble == "NPT":
                 if all(property_is_stationary(values) for values in [vols, k_e, p_e]):
                     break
@@ -752,7 +768,10 @@ class OpenMMEngine(MDEngine):
                 f"field parameters were used."
             )
 
-        self.openmm_simulation.reporters.clear()
+        # self.openmm_simulation.reporters.clear()
+        #Remove only reporter that was just used
+        self.openmm_simulation.reporters.remove(reporter)
+
         return eq_n_steps, {
             "volumes": reporter.volumes,
             "temperatures": reporter.temperatures,
@@ -860,6 +879,59 @@ class PropertyReporter:
     def describeNextReport(self, simulation):
         return 1, False, False, False, True
 
+class EquilibrationPropertyReporter:
+    def __init__(self, report_interval:int = 1):
+        """Reporter which saves MD properties"""
+
+        self.report_interval = report_interval
+
+        self.volumes = []
+        self.temperatures = []
+        self.kinetic_energies = []
+        self.potential_energies = []
+        self.total_energies = []
+        # #Proprtety Reporter keeps track of variables itself
+        self.stages = []
+        self.current_stage = 0
+
+
+    def report(self, simulation: Simulation, state: mm.State):
+        """Save the simulation properties.
+
+        Parameters
+        ----------
+        simulation : Simulation
+            The openmm simulation object.
+        state : mm.State
+            The openmm state object.
+        """
+        # currently MDMC can only deal with orthorhombic lattices
+        a, b, c = state.getPeriodicBoxVectors()
+        a = a.value_in_unit(unit.angstrom)[0]
+        b = b.value_in_unit(unit.angstrom)[1]
+        c = c.value_in_unit(unit.angstrom)[2]
+        self.volumes.append(a * b * c)
+
+        k_e = state.getKineticEnergy()
+        p_e = state.getPotentialEnergy()
+
+        n_atms = simulation.system.getNumParticles()
+        temperature = (2 * (k_e / (3 * unit.MOLAR_GAS_CONSTANT_R))).value_in_unit(
+            unit.kelvin
+        ) / n_atms
+        self.temperatures.append(temperature)
+
+        self.kinetic_energies.append(k_e.value_in_unit(unit.kilojoules_per_mole))
+        self.potential_energies.append(p_e.value_in_unit(unit.kilojoules_per_mole))
+        self.total_energies.append((k_e + p_e).value_in_unit(unit.kilojoules_per_mole))
+        self.stages.append(self.current_stage)
+
+
+    def describeNextReport(self, simulation):
+        steps = self.report_interval - simulation.currentStep % self.report_interval
+
+        return steps, False, False, False, True
+
 
 class CompactTrajectoryReporter:
     def __init__(
@@ -926,5 +998,74 @@ class CompactTrajectoryReporter:
 
         if simulation.currentStep + steps >= self.n_steps:
             return steps, False, False, False, False
+
+        return steps, True, False, False, False
+
+
+
+class EquilibrationCompactTrajectoryReporter:
+    def __init__(
+        self,
+        compact_trajectory: CompactTrajectory,
+        report_interval: int,
+        n_steps: int,
+        real_atom: np.ndarray,
+    ):
+        """Reporter which saves MD results into the MDMC compact
+        trajectory.
+
+        Parameters
+        ----------
+        compact_trajectory : CompactTrajectory
+            The MDMC compact trajectory object.
+        report_interval : int
+            The interval which the MD results will be saved.
+        n_steps : int
+            The total number of step of the simulation.
+        real_atom : np.ndarray
+            An array of bools, true if the atom is not a dummy atom.
+        """
+        self.compact_trajectory = compact_trajectory
+        self.report_interval = report_interval
+        self.n_steps = n_steps
+        self.real_atom = real_atom
+        self.steps_written = 0
+
+    def report(self, simulation: Simulation, state: mm.State):
+        """Save the simulation data into the MDMC compact trajectory.
+
+        Parameters
+        ----------
+        simulation : Simulation
+            The openmm simulation object.
+        state : mm.State
+            The openmm state object.
+        """
+        step = self.steps_written
+
+        if step >= self.compact_trajectory.n_steps:
+            return
+
+        dt = simulation.integrator.getStepSize().value_in_unit(unit.femtoseconds)
+        positions = state.getPositions().value_in_unit(unit.angstrom)
+
+        # currently MDMC can only deal with orthorhombic lattices
+        a, b, c = state.getPeriodicBoxVectors()
+        a = np.array(a.value_in_unit(unit.angstrom))[0]
+        b = np.array(b.value_in_unit(unit.angstrom))[1]
+        c = np.array(c.value_in_unit(unit.angstrom))[2]
+
+        self.compact_trajectory.writeOneStep(
+            step_num=step,
+            time= (step+1) * self.report_interval * dt,
+            positions=np.array(positions)[self.real_atom],
+        )
+        self.compact_trajectory.setDimensions(
+            np.array([a, b, c]), step_num=step
+        )
+        self.steps_written += 1
+
+    def describeNextReport(self, simulation: Simulation):
+        steps = self.report_interval - simulation.currentStep % self.report_interval
 
         return steps, True, False, False, False
