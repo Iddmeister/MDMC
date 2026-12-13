@@ -281,8 +281,37 @@ class MDANSEObservable(Observable):
         settings["trajectory"] = file_path
         self.job_instance.setup(settings)
         self.job_instance.run(settings, status=True)
+
         results = self.job_instance.results
         main_name, axes_names = find_main_result(results)
+
+        ############
+        # Unit conversion needed from MDANSE units to MDMC
+        # This is similar to predict_output
+        ############
+
+        for axis_name in axes_names:
+
+            axis_vals = results[axis_name][:]
+            if "omega" in axis_name:
+                axis_vals *= ENERGY_MDANSE_TO_MDMC
+                unit = "meV"
+            elif "q" in axis_name:
+                axis_vals *= Q_MDANSE_TO_MDMC
+                unit = "1/Ang"
+            elif "r" in axis_name:
+                axis_vals *= R_MDANSE_TO_MDMC
+                unit = "Ang"
+            elif "time" in axis_name:
+                axis_vals *= TIME_MDANSE_TO_MDMC
+                unit = "fs"
+            else:
+                unit = "unknown unit"
+
+            results[axis_name][:] = axis_vals
+
+
+
         self._dependent_variables = {self.job_type: results[main_name][:]}
         self._independent_variables = {name.split("/")[-1]: results[name][:] for name in axes_names}
         self._errors = {self.job_type: [np.sqrt(self._dependent_variables[self.job_type][0])]}
